@@ -21,7 +21,7 @@ def run_analysis():
     delivery_no_bot = no_bot["delivery_spent_rub"].sum()
     delivery_with_bot = with_bot["delivery_spent_rub"].sum()
 
-    # --- ГРАФИК 1. Составной столбец: общие лишние расходы за 6 месяцев ---
+
     groups = ["Без бота", "С ботом SmartFridge"]
     waste_vals = [waste_no_bot, waste_with_bot]
     delivery_vals = [delivery_no_bot, delivery_with_bot]
@@ -138,6 +138,30 @@ def run_analysis():
     print(f"Итого лишних трат С ботом: {total_with_bot} руб.")
     print(f"Общая экономия за 6 месяцев: {saved} руб.")
     print(f"Средний чек доставки: {round(avg_delivery)} руб. против {round(avg_home_meal)} руб. дома")
+
+    users_count = [200, 500, 1000, 1500, 2000]
+    sub_income = []
+    total_income = []
+
+    for u in users_count:
+        subs = u * 0.10 * 149
+        partner = u * 40
+        sub_income.append(round(subs))
+        total_income.append(round(subs + partner))
+
+    plt.figure(figsize=(8, 5))
+    plt.plot(users_count, sub_income, marker="o", label="Только Pro-подписка (10% по 149 руб.)")
+    plt.plot(users_count, total_income, marker="s", label="Подписка + партнёрка с доставкой продуктов")
+    for i in range(len(users_count)):
+        plt.text(users_count[i], total_income[i] + 3000, f"{total_income[i]} руб.", ha="center")
+
+    plt.title("Прогноз ежемесячной выручки проекта SmartFridge Bot")
+    plt.xlabel("Количество активных пользователей, чел.")
+    plt.ylabel("Выручка в месяц, руб.")
+    plt.legend()
+    plt.grid()
+    plt.savefig(os.path.join(CHARTS_DIR, "6_project_profit.png"))
+    plt.show()
 
 
 if __name__ == "__main__":

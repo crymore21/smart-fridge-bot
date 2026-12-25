@@ -1,5 +1,7 @@
+import random
 import requests
-from deep_translator import MyMemoryTranslator
+import translators as ts
+
 
 def get_product_nutrition_from_api(product_name: str):
     url = "https://openfoodfacts.org/cgi/search.pl"
@@ -13,7 +15,7 @@ def get_product_nutrition_from_api(product_name: str):
     headers = {"User-Agent": "SmartFridgeBot/1.0"}
 
     try:
-        response = requests.get(url, params=params, headers=headers, timeout=10)
+        response = requests.get(url, params=params, headers=headers, timeout=6)
         response.raise_for_status()
         products = response.json().get("products") or []
         if not products:
@@ -37,30 +39,44 @@ def get_product_nutrition_from_api(product_name: str):
     except (requests.RequestException, ValueError):
         return None
 
-#перевод с русского на англ и наоборот
-def translate_ru_to_en(text: str) -> str:
-    return MyMemoryTranslator(source="ru-RU", target="en-GB").translate(text)
 
-def translate_en_to_ru(text: str) -> str:
-    return MyMemoryTranslator(source="en-GB", target="ru-RU").translate(text)
+def translate_text(text: str, source: str, target: str) -> str:
+    try:
+        return ts.translate_text(text, translator="yandex", from_language=source, to_language=target)
+    except Exception:
+        try:
+            return ts.translate_text(text, translator="bing", from_language=source, to_language=target)
+        except Exception as e:
+            print("Ошибка переводчика:", e)
+            return text
 
-def search_new_recipes_from_api(ru_ingredient: str, limit: int = 3):
-    #поиск до 3 новых рецептов с фото в TheMealDB API и перевод на русский
+
+FAMILIAR_AREAS = ["Russian", "Ukrainian", "Polish", "Italian", "French", "American", "British"]
+
+def search_new_recipes_from_api(ru_ingredient: str, limit: int = 15, familiar_only: bool = False):
     url = "https://themealdb.com/api/json/v1/1"
 
     try:
-        en_ing = translate_ru_to_en(ru_ingredient.strip()).lower().strip()
-        filter_resp = requests.get(f"{url}/filter.php", params={"i": en_ing}, timeout=15)
+        en_ing = translate_text(ru_ingredient.strip(), "ru", "en").lower().strip()
+        filter_resp = requests.get(f"{url}/filter.php", params={"i": en_ing}, timeout=5)
         filter_resp.raise_for_status()
         meals = filter_resp.json().get("meals") or []
         if not meals:
             return []
 
+        random.shuffle(meals)
         results = []
+
         for item in meals[:limit]:
-            detail_resp = requests.get(f"{url}/lookup.php", params={"i": item["idMeal"]}, timeout=15)
+            detail_resp = requests.get(f"{url}/lookup.php", params={"i": item["idMeal"]}, timeout=5)
             detail_resp.raise_for_status()
             meal_info = detail_resp.json()["meals"][0]
+
+            cat = meal_info.get("strCategory", "Основное")
+            area = meal_info.get("strArea", "Unknown")
+
+            if familiar_only and (cat == "Dessert" or area not in FAMILIAR_AREAS):
+                continue
 
             ingredients_en = []
             for i in range(1, 16):
@@ -68,8 +84,17 @@ def search_new_recipes_from_api(ru_ingredient: str, limit: int = 3):
                 if ing and ing.strip():
                     ingredients_en.append(ing.strip().lower())
 
-            ru_title = translate_en_to_ru(meal_info["strMeal"])
-            ru_ing_text = translate_en_to_ru(", ".join(ingredients_en)).lower()
+            raw_title = meal_info["strMeal"]
+            raw_ings = ", ".join(ingredients_en)
+            raw_steps = meal_info["strInstructions"][:260].replace("\r", " ").replace("\n", " ")
+
+            combined_en = f"{raw_title} || {raw_ings} || {raw_steps}"
+            translated = translate_text(combined_en, "en", "ru")
+            parts = translated.split("||")
+
+            ru_title = parts[0].strip() if len(parts) > 0 else raw_title
+            ru_ing_text = parts[1].strip().lower() if len(parts) > 1 else raw_ings
+            ru_steps = parts[2].strip() if len(parts) > 2 else raw_steps
 
             formatted_ings = []
             for name in ru_ing_text.split(","):
@@ -77,16 +102,15 @@ def search_new_recipes_from_api(ru_ingredient: str, limit: int = 3):
                 if clean_name:
                     formatted_ings.append(f"{clean_name}:150")
 
-            ru_steps = translate_en_to_ru(meal_info["strInstructions"][:450])
-
             results.append({
                 "title": ru_title,
-                "category": meal_info.get("strCategory", "Из интернета"),
+                "category": f"{cat} | {area}",
                 "ingredients": ", ".join(formatted_ings),
                 "instructions": ru_steps,
                 "photo_url": meal_info.get("strMealThumb", ""),
             })
         return results
     except Exception as e:
-        print("Ошибка при обращении к API рецептов:", e)
+        print("Ошибка API:", e)
         return []
+

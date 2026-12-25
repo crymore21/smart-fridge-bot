@@ -10,6 +10,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 IMAGES_DIR = os.path.join(BASE_DIR, "images")
 os.makedirs(IMAGES_DIR, exist_ok=True)
 
+
 def get_or_create_user(telegram_id: int, user_name: str) -> int:
     with Session.begin() as session:
         user = session.scalar(sa.select(User).where(User.telegram_id == telegram_id))
@@ -18,6 +19,7 @@ def get_or_create_user(telegram_id: int, user_name: str) -> int:
             session.add(user)
             session.flush()
         return user.id
+
 
 def get_or_create_product(product_name: str, use_api: bool = True) -> dict:
     clean_name = product_name.strip().lower()
@@ -42,6 +44,7 @@ def get_or_create_product(product_name: str, use_api: bool = True) -> dict:
             session.add(Product(name=clean_name, kcal_100g=kcal, protein_100g=prot, fat_100g=fat, carbs_100g=carbs))
 
     return {"price": 200.0, "kcal": kcal, "prot": prot, "fat": fat, "carbs": carbs, "days": 7}
+
 
 def add_batch_to_fridge(telegram_id: int, user_text: str) -> list[str]:
     report = []
@@ -125,11 +128,13 @@ def get_user_fridge(telegram_id: int) -> list[dict]:
             })
     return result
 
+
 def delete_fridge_item(item_id: int):
     with Session.begin() as session:
         item = session.get(FridgeItem, item_id)
         if item:
             session.delete(item)
+
 
 def parse_ingredients(ingredients_text: str) -> list[tuple[str, int]]:
     result = []
@@ -141,6 +146,7 @@ def parse_ingredients(ingredients_text: str) -> list[tuple[str, int]]:
         elif clean:
             result.append((clean, 150))
     return result
+
 
 def build_recipe_card(recipe: Recipe, fridge: list[dict]) -> dict:
     parsed = parse_ingredients(recipe.ingredients)
@@ -179,12 +185,21 @@ def build_recipe_card(recipe: Recipe, fridge: list[dict]) -> dict:
         "cost_rub": round(cost, 1), "kcal": round(kcal), "protein": round(prot, 1), "fat": round(fat, 1), "carbs": round(carbs, 1)
     }
 
-def match_recipes_for_user(telegram_id: int) -> list[dict]:
+FAMILIAR_AREAS = ["Russian", "Ukrainian", "Polish", "Italian", "French", "American", "British"]
+
+def match_recipes_for_user(telegram_id: int, familiar_only: bool = False) -> list[dict]:
     fridge = get_user_fridge(telegram_id)
+    cards = []
     with Session() as session:
-        cards = [build_recipe_card(rec, fridge) for rec in session.scalars(sa.select(Recipe)).all()]
+        for rec in session.scalars(sa.select(Recipe)).all():
+            if familiar_only and "|" in rec.category:
+                cat_part, area_part = [x.strip() for x in rec.category.split("|", 1)]
+                if cat_part == "Dessert" or area_part not in FAMILIAR_AREAS:
+                    continue
+            cards.append(build_recipe_card(rec, fridge))
     cards.sort(key=lambda c: (c["urgent_used"], c["have_count"]), reverse=True)
     return cards
+
 
 def cook_recipe_and_deduct(telegram_id: int, recipe_id: int) -> list[str]:
     report = []
@@ -220,30 +235,31 @@ def cook_recipe_and_deduct(telegram_id: int, recipe_id: int) -> list[str]:
             session.delete(saved)
     return report
 
-def fetch_and_save_api_recipes(telegram_id: int) -> list[dict]:
+def fetch_and_save_api_recipes(telegram_id: int, familiar_only: bool = False) -> list[dict]:
     fridge = get_user_fridge(telegram_id)
     search_words = []
     for item in fridge:
         if item["name"] not in search_words:
             search_words.append(item["name"])
-    if "курица" not in search_words:
-        search_words.append("курица")
+    for extra in ["курица", "яйца", "молоко", "сыр", "морковь"]:
+        if extra not in search_words:
+            search_words.append(extra)
 
     cards = []
     with Session.begin() as session:
         for word in search_words:
-            if len(cards) >= 3:
+            if len(cards) >= 5:
                 break
-            api_recipes = search_new_recipes_from_api(word, limit=3)
+            api_recipes = search_new_recipes_from_api(word, limit=15, familiar_only=familiar_only)
             for idx, data in enumerate(api_recipes):
-                if len(cards) >= 3:
+                if len(cards) >= 5:
                     break
                 rec = session.scalar(sa.select(Recipe).where(Recipe.title == data["title"]))
                 if not rec:
                     saved_photo_path = ""
                     if data["photo_url"]:
                         try:
-                            img_bytes = requests.get(data["photo_url"], timeout=10).content
+                            img_bytes = requests.get(data["photo_url"], timeout=6).content
                             file_name = f"api_{int(datetime.now().timestamp())}_{len(cards)}_{idx}.jpg"
                             full_path = os.path.join(IMAGES_DIR, file_name)
                             with open(full_path, "wb") as img_file:
@@ -284,6 +300,7 @@ def save_recipe_and_shopping(telegram_id: int, recipe_id: int):
             else:
                 session.add(ShoppingItem(user_id=user.id, product_name=ing_name, needed_grams=miss_g, estimated_price=add_price))
 
+
 def get_shopping_and_plans(telegram_id: int) -> dict:
     fridge = get_user_fridge(telegram_id)
     with Session() as session:
@@ -296,12 +313,14 @@ def get_shopping_and_plans(telegram_id: int) -> dict:
         recipes = [build_recipe_card(s.recipe, fridge) for s in saved_rows if s.recipe]
     return {"items": items, "total": round(sum(x["price"] for x in items), 1), "recipes": recipes}
 
+
 def clear_shopping_list(telegram_id: int):
     with Session.begin() as session:
         user = session.scalar(sa.select(User).where(User.telegram_id == telegram_id))
         if user:
             for row in session.scalars(sa.select(ShoppingItem).where(ShoppingItem.user_id == user.id)).all():
                 session.delete(row)
+
 
 def get_all_expiring_alerts() -> list[tuple[int, str]]:
     today = datetime.now().date()
